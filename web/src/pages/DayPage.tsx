@@ -1,10 +1,10 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api, Meal, Medicine, Settings, StudyLog, Subject, Task } from '../api';
+import { api, LapseSummary, Meal, Medicine, Settings, StudyLog, Subject, Task } from '../api';
 import { shiftDate, localDate } from '../date';
 import { useNotesAutosave } from '../useNotesAutosave';
 
-type DayData = { tasks: Task[]; weight?: number; meals: Meal[]; medicines: Medicine[]; subjects: Subject[]; studyLogs: StudyLog[]; settings: Settings };
+type DayData = { tasks: Task[]; weight?: number; meals: Meal[]; medicines: Medicine[]; subjects: Subject[]; studyLogs: StudyLog[]; settings: Settings; screenTime?: number; lapses: LapseSummary };
 type LoadedDay = { date: string; value: DayData };
 const defaults: Settings = { calorie_goal: 2000, weight_unit: 'kg', theme: 'system' };
 
@@ -27,9 +27,9 @@ export function DayPage() {
   useEffect(() => { setData(undefined); setError(undefined); }, [date]);
   useEffect(() => {
     let cancelled = false;
-    Promise.all([api.tasks(date), api.weight(date), api.meals(date), api.medicinesForDay(date), api.subjects(), api.studyLogs(date), api.settings()])
-      .then(([tasks, weights, meals, medicines, subjects, studyLogs, settings]) => {
-        if (!cancelled) setData({ date, value: { tasks, weight: weights[0]?.value, meals, medicines, subjects, studyLogs, settings } });
+    Promise.all([api.tasks(date), api.weight(date), api.meals(date), api.medicinesForDay(date), api.subjects(), api.studyLogs(date), api.settings(), api.screenTime(date), api.lapses(date)])
+      .then(([tasks, weights, meals, medicines, subjects, studyLogs, settings, screenTime, lapses]) => {
+        if (!cancelled) setData({ date, value: { tasks, weight: weights[0]?.value, meals, medicines, subjects, studyLogs, settings, screenTime: screenTime[0]?.minutes, lapses } });
       })
       .catch((reason: unknown) => !cancelled && reportError(reason instanceof Error ? reason.message : 'Unable to load this day.'));
     return () => { cancelled = true; };
@@ -44,7 +44,7 @@ export function DayPage() {
   const loaded = data?.date === date ? data.value : undefined;
   const currentError = error?.date === date ? error.message : '';
   if (!loaded && !currentError) return <main className="page"><p>Loading day…</p></main>;
-  const current = loaded ?? { tasks: [], meals: [], medicines: [], subjects: [], studyLogs: [], settings: defaults };
+  const current: DayData = loaded ?? { tasks: [], meals: [], medicines: [], subjects: [], studyLogs: [], settings: defaults, lapses: { total: 0, day: 0 } };
   return <main className="page">
     <div className="date-nav">
       <button onClick={() => go(shiftDate(date, -1))} aria-label="Previous day">←</button>
@@ -53,6 +53,10 @@ export function DayPage() {
       <label>Date <input type="date" value={date} onChange={(event) => go(event.target.value)} /></label>
     </div>
     <ErrorMessage error={currentError} />
+    <div className="mini-row">
+      <ScreenTimePanel date={date} minutes={current.screenTime} action={action} />
+      <LapsePanel date={date} summary={current.lapses} action={action} />
+    </div>
     <div className="panel-grid">
       <PlanPanel date={date} tasks={current.tasks} action={action} />
       <WeightPanel date={date} weight={current.weight} unit={current.settings.weight_unit} action={action} />
@@ -108,8 +112,48 @@ function MedicinePanel({ date, medicines, action }: { date: string; medicines: M
 function StudyPanel({ date, subjects, logs, action }: { date: string; subjects: Subject[]; logs: StudyLog[]; action: (op: () => Promise<unknown>) => Promise<void> }) {
   const [subject, setSubject] = useState(''); const [minutes, setMinutes] = useState(''); const [note, setNote] = useState('');
   const total = logs.reduce((sum, log) => sum + log.minutes, 0);
-  const save = async () => { const duration = Number(minutes); if (!subject.trim() || duration < 1) return; const existing = subjects.find((item) => item.name.toLocaleLowerCase() === subject.trim().toLocaleLowerCase()); const entrySubject = existing ?? await api.createSubject(subject.trim()); await api.createStudyLog(date, entrySubject.id, duration, note); };
-  return <Panel title="Study"><p className="muted">{total} minutes</p><ul className="items">{logs.map((log) => <li key={log.id}><span>{log.subject_name}: {log.minutes} min{log.note ? ` — ${log.note}` : ''}</span><button onClick={() => void action(() => api.deleteStudyLog(log.id))}>Delete</button></li>)}</ul><form className="stack-form" onSubmit={(event) => { event.preventDefault(); void action(save); setSubject(''); setMinutes(''); setNote(''); }}><input aria-label="Study subject" list="subjects" value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="Subject" /><datalist id="subjects">{subjects.map((item) => <option key={item.id} value={item.name} />)}</datalist><input aria-label="Study minutes" type="number" min="1" value={minutes} onChange={(event) => setMinutes(event.target.value)} placeholder="Minutes" /><input aria-label="Study note" value={note} onChange={(event) => setNote(event.target.value)} placeholder="Optional note" /><button>Add entry</button></form></Panel>;
+  const [problem, setProblem] = useState('');
+  const findSubject = (list: Subject[], name: string) => list.find((item) => item.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+  const save = async (name: string, duration: number) => {
+    let entrySubject = findSubject(subjects, name);
+    if (!entrySubject) {
+      // The subject may already exist if this panel's list is stale (for example after an earlier attempt that failed part-way).
+      try { entrySubject = await api.createSubject(name); } catch (reason) { entrySubject = findSubject(await api.subjects(), name); if (!entrySubject) throw reason; }
+    }
+    await api.createStudyLog(date, entrySubject.id, duration, note);
+  };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const duration = Number(minutes);
+    if (!Number.isInteger(duration) || duration < 1) { setProblem('Enter the study time as whole minutes (1 or more).'); return; }
+    setProblem('');
+    // The form is only cleared once the entry is saved, so a failed save never loses what was typed.
+    void action(async () => { await save(subject.trim() || 'General', duration); setSubject(''); setMinutes(''); setNote(''); });
+  };
+  return <Panel title="Study"><p className="muted">{total} minutes</p><ul className="items">{logs.map((log) => <li key={log.id}><span>{log.subject_name}: {log.minutes} min{log.note ? ` — ${log.note}` : ''}</span><button onClick={() => void action(() => api.deleteStudyLog(log.id))}>Delete</button></li>)}</ul><form className="stack-form" onSubmit={submit}><input aria-label="Study subject" list="subjects" value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="Subject (optional, defaults to General)" /><datalist id="subjects">{subjects.map((item) => <option key={item.id} value={item.name} />)}</datalist><input aria-label="Study minutes" type="number" min="1" value={minutes} onChange={(event) => setMinutes(event.target.value)} placeholder="Minutes" /><input aria-label="Study note" value={note} onChange={(event) => setNote(event.target.value)} placeholder="Optional note" /><button>Add entry</button>{problem && <p className="error" role="alert">{problem}</p>}</form></Panel>;
+}
+
+function formatDuration(minutes: number) { return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`; }
+
+function ScreenTimePanel({ date, minutes, action }: { date: string; minutes?: number; action: (op: () => Promise<unknown>) => Promise<void> }) {
+  const [hours, setHours] = useState(''); const [mins, setMins] = useState(''); const [problem, setProblem] = useState('');
+  useEffect(() => { setHours(minutes === undefined ? '' : String(Math.floor(minutes / 60))); setMins(minutes === undefined ? '' : String(minutes % 60)); setProblem(''); }, [date, minutes]);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const h = Number(hours || 0), m = Number(mins || 0), total = h * 60 + m;
+    if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || m < 0 || m > 59 || total < 1 || total > 1440) { setProblem('Enter hours and minutes (1 minute up to 24 hours).'); return; }
+    setProblem(''); void action(() => api.saveScreenTime(date, total));
+  };
+  return <Panel title="Mobile screen time"><p className="counter"><strong>{minutes === undefined ? 'Not logged' : formatDuration(minutes)}</strong></p>
+    <form className="inline-form" onSubmit={submit}><input aria-label="Screen time hours" className="small-number" type="number" min="0" max="24" value={hours} onChange={(event) => setHours(event.target.value)} placeholder="h" /><input aria-label="Screen time minutes" className="small-number" type="number" min="0" max="59" value={mins} onChange={(event) => setMins(event.target.value)} placeholder="min" /><button>{minutes === undefined ? 'Save' : 'Update'}</button>{minutes !== undefined && <button type="button" onClick={() => void action(() => api.clearScreenTime(date))}>Clear</button>}</form>
+    {problem && <p className="error" role="alert">{problem}</p>}
+  </Panel>;
+}
+
+function LapsePanel({ date, summary, action }: { date: string; summary: LapseSummary; action: (op: () => Promise<unknown>) => Promise<void> }) {
+  return <Panel title="Lapses"><p className="counter"><strong aria-label="Total lapses">{summary.total}</strong> total</p><p className="muted">{summary.day} on this day</p>
+    <div className="inline-form"><button type="button" onClick={() => void action(() => api.addLapse(date))}>+1 lapse</button><button type="button" disabled={summary.day === 0} onClick={() => void action(() => api.undoLapse(date))}>Undo</button></div>
+  </Panel>;
 }
 
 function DayNotesPanel({ date, reportError }: { date: string; reportError: (message: string) => void }) {

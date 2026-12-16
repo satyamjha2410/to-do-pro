@@ -8,11 +8,16 @@ export type Settings = { calorie_goal: number; weight_unit: 'kg' | 'lb'; theme: 
 export type DayNote = { date: string; body: string };
 export type GeneralNote = { id: number; title: string; body: string; updated_at: string };
 export type Streak = { current: number; best: number; days: Record<string, boolean> };
+export type ScreenTime = { date: string; minutes: number };
+export type LapseSummary = { total: number; day: number };
 export type Stats = {
   weight: Weight[];
   calories: Array<{ date: string; kcal: number }>;
   study: Array<{ week: string; minutes: number }>;
   streaks: { tasks: Streak; medicines: Streak };
+  screenTime: ScreenTime[];
+  lapses: Array<{ date: string; count: number }>;
+  lapseTotal: number;
 };
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -63,6 +68,12 @@ export const api = {
   studyLogs: (date: string) => request<StudyLog[]>(`/study/logs?date=${date}`),
   createStudyLog: (date: string, subject_id: number, minutes: number, note: string) => request<StudyLog>('/study/logs', json('POST', { date, subject_id, minutes, note })),
   deleteStudyLog: (id: number) => request<void>(`/study/logs/${id}`, json('DELETE')),
+  screenTime: (date: string) => request<ScreenTime[]>(`/screen-time?from=${date}&to=${date}`),
+  saveScreenTime: (date: string, minutes: number) => request<ScreenTime>(`/screen-time/${date}`, json('PUT', { minutes })),
+  clearScreenTime: (date: string) => request<void>(`/screen-time/${date}`, json('DELETE')),
+  lapses: (date: string) => request<LapseSummary>(`/lapses/summary?date=${date}`),
+  addLapse: (date: string) => request<LapseSummary>('/lapses', json('POST', { date })),
+  undoLapse: (date: string) => request<LapseSummary>('/lapses/undo', json('POST', { date })),
   note: (date: string) => request<DayNote>(`/day-notes/${date}`),
   // keepalive lets the final flush on page close complete; browsers cap keepalive bodies at 64 KiB.
   saveNote: (date: string, body: string) => {

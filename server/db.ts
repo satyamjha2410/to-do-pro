@@ -22,6 +22,13 @@ CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL, b
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
+/** Additive only: new tables, no changes to existing ones, so existing data is untouched. */
+const migrationV2 = `
+CREATE TABLE IF NOT EXISTS screen_time (date TEXT PRIMARY KEY, minutes INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS lapses (id INTEGER PRIMARY KEY, date TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS lapses_date ON lapses(date);
+`;
+
 /** Anchored to the project root (not the shell's cwd) so the same database is always reopened. */
 const defaultDataDir = fileURLToPath(new URL('../data', import.meta.url));
 
@@ -31,8 +38,12 @@ export function openDatabase(dataDir = process.env.TODO_PRO_DATA_DIR ?? defaultD
   const db = new DatabaseSync(filePath) as AppDatabase;
   Object.defineProperty(db, 'filePath', { value: filePath });
   db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;');
-  if ((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version < 1) {
-    db.exec(`${migration} PRAGMA user_version=1;`);
+  const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  if (version < 1) db.exec(`${migration} PRAGMA user_version=1;`);
+  if (version < 2) {
+    // An existing database gets a full copy before it is migrated.
+    if (version >= 1) backupTo(db, path.join(dataDir, `pre-migration-v${version}-${Date.now()}.db`));
+    db.exec(`${migrationV2} PRAGMA user_version=2;`);
   }
   seedDefaultSettings(db);
   return db;

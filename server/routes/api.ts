@@ -5,7 +5,9 @@ import { AppDatabase, backupTo, seedDefaultSettings } from '../db.js';
 import { calculateStreak, type CompletionMap, medicineCompletion, taskCompletion } from '../streaks.js';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const tables = ['tasks', 'weight_entries', 'meals', 'medicines', 'medicine_logs', 'study_subjects', 'study_logs', 'day_notes', 'notes', 'settings'] as const;
+const tables = ['tasks', 'weight_entries', 'meals', 'medicines', 'medicine_logs', 'study_subjects', 'study_logs', 'day_notes', 'notes', 'settings', 'screen_time', 'lapses'] as const;
+// Backups made before these tables existed have no entry for them; import treats them as empty.
+const optionalTables = ['screen_time', 'lapses'] as const;
 type Table = typeof tables[number];
 type Json = Record<string, unknown>;
 
@@ -124,6 +126,22 @@ export function createApi(db: AppDatabase): Router {
   router.patch('/study/logs/:id', (req, res) => { const logId = id(req), input = body(req), duration = input.minutes === undefined ? undefined : number(input.minutes, 1); if (!logId || (input.date !== undefined && !validDate(input.date)) || (input.subject_id !== undefined && !Number.isInteger(input.subject_id)) || (input.minutes !== undefined && !duration) || (input.note !== undefined && typeof input.note !== 'string')) return bad(res, 'invalid study log'); const row = db.prepare('SELECT * FROM study_logs WHERE id=?').get(logId) as Json | undefined; if (!row) return res.status(404).json({ error: 'Not found' }); try { db.prepare('UPDATE study_logs SET date=?,subject_id=?,minutes=?,note=? WHERE id=?').run(...([input.date ?? row.date, input.subject_id ?? row.subject_id, duration ?? row.minutes, input.note ?? row.note, logId] as Array<string | number | bigint | null>)); res.json(db.prepare('SELECT * FROM study_logs WHERE id=?').get(logId)); } catch { bad(res, 'subject not found'); } });
   router.delete('/study/logs/:id', (req, res) => { const logId = id(req); if (!logId) return bad(res, 'invalid id'); changed(res, db, 'DELETE FROM study_logs WHERE id=?', [logId]); });
 
+  // Mobile screen time: one total (in minutes) per day, like weight.
+  router.get('/screen-time', (req, res) => { const dates = range(req, res); if (dates) res.json(db.prepare('SELECT * FROM screen_time WHERE date BETWEEN ? AND ? ORDER BY date').all(dates.from, dates.to)); });
+  router.put('/screen-time/:date', (req, res) => {
+    const minutes = body(req).minutes;
+    if (!validDate(req.params.date) || typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) return bad(res, 'valid date and whole minutes between 1 and 1440 required');
+    db.prepare('INSERT INTO screen_time (date,minutes) VALUES (?,?) ON CONFLICT(date) DO UPDATE SET minutes=excluded.minutes').run(req.params.date, minutes);
+    res.json({ date: req.params.date, minutes });
+  });
+  router.delete('/screen-time/:date', (req, res) => { if (!validDate(req.params.date)) return bad(res, 'invalid date'); changed(res, db, 'DELETE FROM screen_time WHERE date=?', [req.params.date]); });
+
+  // Lapses: every click is one row. `total` spans all days; `day` is the count for the requested date.
+  const lapseSummary = (date: string) => ({ total: (db.prepare('SELECT COUNT(*) AS n FROM lapses').get() as { n: number }).n, day: (db.prepare('SELECT COUNT(*) AS n FROM lapses WHERE date=?').get(date) as { n: number }).n });
+  router.get('/lapses/summary', (req, res) => { if (!validDate(req.query.date)) return bad(res, 'date must be YYYY-MM-DD'); res.json(lapseSummary(req.query.date)); });
+  router.post('/lapses', (req, res) => { const { date } = body(req); if (!validDate(date)) return bad(res, 'valid date required'); db.prepare('INSERT INTO lapses (date,created_at) VALUES (?,?)').run(date, new Date().toISOString()); res.status(201).json(lapseSummary(date)); });
+  router.post('/lapses/undo', (req, res) => { const { date } = body(req); if (!validDate(date)) return bad(res, 'valid date required'); db.prepare('DELETE FROM lapses WHERE id=(SELECT MAX(id) FROM lapses WHERE date=?)').run(date); res.json(lapseSummary(date)); });
+
   router.get('/day-notes/:date', (req, res) => { if (!validDate(req.params.date)) return bad(res, 'invalid date'); res.json(db.prepare('SELECT date,body FROM day_notes WHERE date=?').get(req.params.date) ?? { date: req.params.date, body: '' }); });
   router.put('/day-notes/:date', (req, res) => { const text = body(req).body; if (!validDate(req.params.date) || typeof text !== 'string') return bad(res, 'valid date and body required'); db.prepare('INSERT INTO day_notes (date,body) VALUES (?,?) ON CONFLICT(date) DO UPDATE SET body=excluded.body').run(req.params.date, text); res.json({ date: req.params.date, body: text }); });
   router.get('/notes', (req, res) => { const q = typeof req.query.q === 'string' ? req.query.q : ''; const pattern = `%${q.replace(/[\\%_]/g, (char) => `\\${char}`)}%`; res.json(db.prepare("SELECT * FROM notes WHERE title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' ORDER BY updated_at DESC").all(pattern, pattern)); });
@@ -136,16 +154,20 @@ export function createApi(db: AppDatabase): Router {
 
   router.get('/stats', (req, res) => { const dates = range(req, res); if (!dates) return; const taskRows = db.prepare('SELECT date,COUNT(*) AS total,SUM(done) AS done FROM tasks WHERE date <= ? GROUP BY date').all(dates.to) as Array<{ date: string; total: number; done: number }>; const medicineRows = db.prepare(medicineDays).all(dates.to, dates.to) as Array<{ date: string; active: number; taken: number }>;
     // Streaks use all history up to `to` (treated as today); only the heatmap days are limited to the range.
-    const streak = (days: CompletionMap) => ({ ...calculateStreak(days, dates.to), days: filterDays(days, dates.from, dates.to) }); res.json({ weight: db.prepare('SELECT * FROM weight_entries WHERE date BETWEEN ? AND ? ORDER BY date').all(dates.from, dates.to), calories: db.prepare('SELECT date,SUM(kcal) AS kcal FROM meals WHERE date BETWEEN ? AND ? GROUP BY date ORDER BY date').all(dates.from, dates.to), study: db.prepare("SELECT date(date, '-' || ((CAST(strftime('%w',date) AS INTEGER)+6)%7) || ' days') AS week,SUM(minutes) AS minutes FROM study_logs WHERE date BETWEEN ? AND ? GROUP BY week ORDER BY week").all(dates.from, dates.to), streaks: { tasks: streak(taskCompletion(taskRows)), medicines: streak(medicineCompletion(medicineRows)) } }); });
+    const streak = (days: CompletionMap) => ({ ...calculateStreak(days, dates.to), days: filterDays(days, dates.from, dates.to) }); res.json({ weight: db.prepare('SELECT * FROM weight_entries WHERE date BETWEEN ? AND ? ORDER BY date').all(dates.from, dates.to), calories: db.prepare('SELECT date,SUM(kcal) AS kcal FROM meals WHERE date BETWEEN ? AND ? GROUP BY date ORDER BY date').all(dates.from, dates.to), study: db.prepare("SELECT date(date, '-' || ((CAST(strftime('%w',date) AS INTEGER)+6)%7) || ' days') AS week,SUM(minutes) AS minutes FROM study_logs WHERE date BETWEEN ? AND ? GROUP BY week ORDER BY week").all(dates.from, dates.to), streaks: { tasks: streak(taskCompletion(taskRows)), medicines: streak(medicineCompletion(medicineRows)) },
+      screenTime: db.prepare('SELECT date,minutes FROM screen_time WHERE date BETWEEN ? AND ? ORDER BY date').all(dates.from, dates.to),
+      lapses: db.prepare('SELECT date,COUNT(*) AS count FROM lapses WHERE date BETWEEN ? AND ? GROUP BY date ORDER BY date').all(dates.from, dates.to),
+      lapseTotal: (db.prepare('SELECT COUNT(*) AS n FROM lapses').get() as { n: number }).n }); });
 
   router.get('/backup/export', (_req, res) => { const output: Json = { version: 1 }; for (const table of tables) output[table] = db.prepare(`SELECT * FROM ${table}`).all(); res.json(output); });
   router.post('/backup/import', (req, res) => {
-    const input = body(req); if (input.version !== 1 || !tables.every((table) => Array.isArray(input[table]))) return bad(res, 'invalid backup schema');
+    const input = body(req); for (const table of optionalTables) input[table] ??= [];
+    if (input.version !== 1 || !tables.every((table) => Array.isArray(input[table]))) return bad(res, 'invalid backup schema');
     // Rows are validated against the live schema before the snapshot and transaction: only known column names
     // (which are interpolated into SQL below) with correctly typed values are accepted. Constraint failures roll back.
     const problem = importProblem(db, input); if (problem) return bad(res, `invalid backup data: ${problem}`);
     const snapshot = path.join(path.dirname(db.filePath), `backup-${Date.now()}.db`); backupTo(db, snapshot);
-    db.exec('BEGIN'); try { db.exec('DELETE FROM medicine_logs; DELETE FROM study_logs; DELETE FROM tasks; DELETE FROM weight_entries; DELETE FROM meals; DELETE FROM medicines; DELETE FROM study_subjects; DELETE FROM day_notes; DELETE FROM notes; DELETE FROM settings;'); for (const table of tables) { for (const row of input[table] as Json[]) { const keys = Object.keys(row); if (!keys.length) continue; db.prepare(`INSERT INTO ${table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...keys.map((key) => row[key] as string | number | bigint | null)); } } seedDefaultSettings(db); db.exec('COMMIT'); } catch { db.exec('ROLLBACK'); return bad(res, 'invalid backup data'); }
+    db.exec('BEGIN'); try { db.exec('DELETE FROM medicine_logs; DELETE FROM study_logs; DELETE FROM tasks; DELETE FROM weight_entries; DELETE FROM meals; DELETE FROM medicines; DELETE FROM study_subjects; DELETE FROM day_notes; DELETE FROM notes; DELETE FROM settings; DELETE FROM screen_time; DELETE FROM lapses;'); for (const table of tables) { for (const row of input[table] as Json[]) { const keys = Object.keys(row); if (!keys.length) continue; db.prepare(`INSERT INTO ${table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...keys.map((key) => row[key] as string | number | bigint | null)); } } seedDefaultSettings(db); db.exec('COMMIT'); } catch { db.exec('ROLLBACK'); return bad(res, 'invalid backup data'); }
     res.json({ imported: true });
   });
   return router;

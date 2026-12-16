@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import { api } from './api';
+import { ChallengeBanner } from './ChallengeBanner';
 import { DayPage } from './pages/DayPage';
 import { NotesPage } from './pages/NotesPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -35,6 +36,7 @@ export function App() {
       </nav>
       <button type="button" className="theme-toggle" onClick={() => void toggleTheme()} aria-label="Toggle light and dark mode">{resolveTheme(theme, window.matchMedia('(prefers-color-scheme: dark)').matches) === 'dark' ? 'Light mode' : 'Dark mode'}</button>
     </header>
+    <ChallengeBanner />
     <Routes>
       <Route path="/" element={<Navigate replace to={`/day/${localDate()}`} />} />
       <Route path="/day/:date" element={<DayPage />} />

@@ -138,6 +138,77 @@ describe('API', () => {
   });
 });
 
+describe('screen time, lapses and the v2 migration', () => {
+  let dir: string, db: AppDatabase, api: any;
+  beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), 'to-do-pro-')); db = openDatabase(dir); api = request(createApp(db)); });
+  afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+
+  it('saves, updates and clears one screen-time total per day and validates it', async () => {
+    await api.put('/api/screen-time/2026-12-17').send({ minutes: 195 }).expect(200);
+    await api.put('/api/screen-time/2026-12-17').send({ minutes: 200 }).expect(200);
+    await api.get('/api/screen-time?from=2026-12-17&to=2026-12-17').expect(200).expect(({ body }: { body: any }) => expect(body).toEqual([{ date: '2026-12-17', minutes: 200 }]));
+    for (const minutes of [0, -5, 1441, 1.5, '90', null]) await api.put('/api/screen-time/2026-12-17').send({ minutes }).expect(400);
+    await api.put('/api/screen-time/2026-02-31').send({ minutes: 30 }).expect(400);
+    await api.delete('/api/screen-time/2026-12-17').expect(204);
+    await api.delete('/api/screen-time/2026-12-17').expect(404);
+  });
+
+  it('counts lapses globally while tracking each day, and undoes the latest one', async () => {
+    await api.post('/api/lapses').send({ date: '2026-12-17' }).expect(201).expect({ total: 1, day: 1 });
+    await api.post('/api/lapses').send({ date: '2026-12-17' }).expect(201).expect({ total: 2, day: 2 });
+    await api.post('/api/lapses').send({ date: '2026-12-18' }).expect(201).expect({ total: 3, day: 1 });
+    await api.get('/api/lapses/summary?date=2026-12-19').expect(200).expect({ total: 3, day: 0 });
+    await api.post('/api/lapses/undo').send({ date: '2026-12-19' }).expect(200).expect({ total: 3, day: 0 });
+    await api.post('/api/lapses/undo').send({ date: '2026-12-17' }).expect(200).expect({ total: 2, day: 1 });
+    await api.post('/api/lapses').send({ date: 'nope' }).expect(400);
+    await api.get('/api/lapses/summary').expect(400);
+  });
+
+  it('reports screen time, lapses per day and the all-time lapse total in stats', async () => {
+    await api.put('/api/screen-time/2026-12-17').send({ minutes: 120 }).expect(200);
+    await api.post('/api/lapses').send({ date: '2026-12-17' }).expect(201);
+    await api.post('/api/lapses').send({ date: '2026-11-01' }).expect(201);
+    const { body } = await api.get('/api/stats?from=2026-12-01&to=2026-12-31').expect(200);
+    expect(body.screenTime).toEqual([{ date: '2026-12-17', minutes: 120 }]);
+    expect(body.lapses).toEqual([{ date: '2026-12-17', count: 1 }]);
+    expect(body.lapseTotal).toBe(2);
+  });
+
+  it('round-trips the new data through export and import, and still accepts exports from before they existed', async () => {
+    await api.put('/api/screen-time/2026-12-17').send({ minutes: 60 }).expect(200);
+    await api.post('/api/lapses').send({ date: '2026-12-17' }).expect(201);
+    const exported = (await api.get('/api/backup/export').expect(200)).body;
+    expect(exported.screen_time).toHaveLength(1); expect(exported.lapses).toHaveLength(1);
+    await api.post('/api/lapses').send({ date: '2026-12-18' }).expect(201);
+    await api.post('/api/backup/import').send(exported).expect(200);
+    await api.get('/api/lapses/summary?date=2026-12-17').expect(200).expect({ total: 1, day: 1 });
+    await api.get('/api/screen-time?from=2026-12-17&to=2026-12-17').expect(200).expect(({ body }: { body: any }) => expect(body[0].minutes).toBe(60));
+    const { screen_time: _a, lapses: _b, ...legacy } = exported;
+    await api.post('/api/tasks').send({ date: '2026-12-17', title: 'Added later' }).expect(201);
+    await api.post('/api/backup/import').send(legacy).expect(200);
+    await api.get('/api/lapses/summary?date=2026-12-17').expect(200).expect({ total: 0, day: 0 });
+    await api.get('/api/tasks?date=2026-12-17').expect(200).expect(({ body }: { body: any }) => expect(body).toHaveLength(0));
+    await api.post('/api/backup/import').send({ ...exported, lapses: [{ date: '2026-12-17', created_at: 5 }] }).expect(400);
+  });
+
+  it('migrates an existing v1 database without losing any data and keeps a pre-migration copy', async () => {
+    await api.post('/api/tasks').send({ date: '2026-12-10', title: 'Old task' }).expect(201);
+    await api.put('/api/weight/2026-12-10').send({ value: 71 }).expect(200);
+    await api.post('/api/notes').send({ title: 'Old note', body: 'keep' }).expect(201);
+    db.exec('DROP TABLE screen_time; DROP TABLE lapses; PRAGMA user_version=1;');
+    db.close();
+    db = openDatabase(dir); api = request(createApp(db));
+    expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(2);
+    expect(readdirSync(dir).some((file) => /^pre-migration-v1-\d+\.db$/.test(file))).toBe(true);
+    await api.get('/api/tasks?date=2026-12-10').expect(200).expect(({ body }: { body: any }) => expect(body.map((task: any) => task.title)).toEqual(['Old task']));
+    await api.get('/api/weight?from=2026-12-10&to=2026-12-10').expect(200).expect(({ body }: { body: any }) => expect(body[0].value).toBe(71));
+    await api.get('/api/notes').expect(200).expect(({ body }: { body: any }) => expect(body[0].title).toBe('Old note'));
+    await api.post('/api/lapses').send({ date: '2026-12-17' }).expect(201).expect({ total: 1, day: 1 });
+    db.close(); db = openDatabase(dir);
+    expect(readdirSync(dir).filter((file) => file.startsWith('pre-migration-'))).toHaveLength(1);
+  });
+});
+
 describe('backups and server binding', () => {
   let dir: string;
   beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), 'to-do-pro-')); });
