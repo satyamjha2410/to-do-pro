@@ -20,6 +20,7 @@ Open <http://localhost:4000>. For development with hot reload, run `npm run dev`
 
 - **Mobile screen time** is logged per day (hours and minutes) in a small panel at the top of the Day page and charted on the Trends page.
 - **Lapses** is a counter: **+1 lapse** adds one for the day you are viewing, and the total across all days is shown on every day. **Undo** removes the latest lapse for that day. Trends shows lapses per day and the all-time total.
+- **Tasks completed** keeps an all-time total of ticked tasks across every day. It is shown in the Plan panel and, with the count for the selected range, on Trends. Unticking or deleting a ticked task removes it from the total.
 - **140-day challenge** runs from 17 Dec 2026 (Day 1) to 5 May 2027 (Day 140). The banner at the top of every page shows "Challenge day N of 140", progress and a motivational quote. On a Day page it follows the date you are viewing; on other pages it shows today. The start date is `CHALLENGE_START` in `web/src/challenge.ts`.
 
 ## Data and backups

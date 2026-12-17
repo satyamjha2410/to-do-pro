@@ -4,7 +4,7 @@ import { api, LapseSummary, Meal, Medicine, Settings, StudyLog, Subject, Task } 
 import { shiftDate, localDate } from '../date';
 import { useNotesAutosave } from '../useNotesAutosave';
 
-type DayData = { tasks: Task[]; weight?: number; meals: Meal[]; medicines: Medicine[]; subjects: Subject[]; studyLogs: StudyLog[]; settings: Settings; screenTime?: number; lapses: LapseSummary };
+type DayData = { tasks: Task[]; weight?: number; meals: Meal[]; medicines: Medicine[]; subjects: Subject[]; studyLogs: StudyLog[]; settings: Settings; screenTime?: number; lapses: LapseSummary; completedTotal: number };
 type LoadedDay = { date: string; value: DayData };
 const defaults: Settings = { calorie_goal: 2000, weight_unit: 'kg', theme: 'system' };
 
@@ -27,9 +27,9 @@ export function DayPage() {
   useEffect(() => { setData(undefined); setError(undefined); }, [date]);
   useEffect(() => {
     let cancelled = false;
-    Promise.all([api.tasks(date), api.weight(date), api.meals(date), api.medicinesForDay(date), api.subjects(), api.studyLogs(date), api.settings(), api.screenTime(date), api.lapses(date)])
-      .then(([tasks, weights, meals, medicines, subjects, studyLogs, settings, screenTime, lapses]) => {
-        if (!cancelled) setData({ date, value: { tasks, weight: weights[0]?.value, meals, medicines, subjects, studyLogs, settings, screenTime: screenTime[0]?.minutes, lapses } });
+    Promise.all([api.tasks(date), api.weight(date), api.meals(date), api.medicinesForDay(date), api.subjects(), api.studyLogs(date), api.settings(), api.screenTime(date), api.lapses(date), api.tasksCompleted()])
+      .then(([tasks, weights, meals, medicines, subjects, studyLogs, settings, screenTime, lapses, completed]) => {
+        if (!cancelled) setData({ date, value: { tasks, weight: weights[0]?.value, meals, medicines, subjects, studyLogs, settings, screenTime: screenTime[0]?.minutes, lapses, completedTotal: completed.completed } });
       })
       .catch((reason: unknown) => !cancelled && reportError(reason instanceof Error ? reason.message : 'Unable to load this day.'));
     return () => { cancelled = true; };
@@ -44,7 +44,7 @@ export function DayPage() {
   const loaded = data?.date === date ? data.value : undefined;
   const currentError = error?.date === date ? error.message : '';
   if (!loaded && !currentError) return <main className="page"><p>Loading day…</p></main>;
-  const current: DayData = loaded ?? { tasks: [], meals: [], medicines: [], subjects: [], studyLogs: [], settings: defaults, lapses: { total: 0, day: 0 } };
+  const current: DayData = loaded ?? { tasks: [], meals: [], medicines: [], subjects: [], studyLogs: [], settings: defaults, lapses: { total: 0, day: 0 }, completedTotal: 0 };
   return <main className="page">
     <div className="date-nav">
       <button onClick={() => go(shiftDate(date, -1))} aria-label="Previous day">←</button>
@@ -58,7 +58,7 @@ export function DayPage() {
       <LapsePanel date={date} summary={current.lapses} action={action} />
     </div>
     <div className="panel-grid">
-      <PlanPanel date={date} tasks={current.tasks} action={action} />
+      <PlanPanel date={date} tasks={current.tasks} completedTotal={current.completedTotal} action={action} />
       <WeightPanel date={date} weight={current.weight} unit={current.settings.weight_unit} action={action} />
       <CaloriesPanel date={date} meals={current.meals} goal={current.settings.calorie_goal} action={action} />
       <MedicinePanel date={date} medicines={current.medicines} action={action} />
@@ -69,7 +69,7 @@ export function DayPage() {
   </main>;
 }
 
-function PlanPanel({ date, tasks, action }: { date: string; tasks: Task[]; action: (op: () => Promise<unknown>) => Promise<void> }) {
+function PlanPanel({ date, tasks, completedTotal, action }: { date: string; tasks: Task[]; completedTotal: number; action: (op: () => Promise<unknown>) => Promise<void> }) {
   const [title, setTitle] = useState(''); const [editing, setEditing] = useState<number | undefined>(); const [editTitle, setEditTitle] = useState('');
   const complete = tasks.filter((task) => Boolean(task.done)).length;
   const add = (event: FormEvent) => { event.preventDefault(); if (title.trim()) { void action(() => api.createTask(date, title.trim())); setTitle(''); } };
@@ -79,7 +79,7 @@ function PlanPanel({ date, tasks, action }: { date: string; tasks: Task[]; actio
     [copy[index], copy[target]] = [copy[target], copy[index]];
     void action(() => api.reorderTasks(date, copy.map((task) => task.id)));
   };
-  return <Panel title="Plan"><p className="muted">{complete}/{tasks.length} complete</p>
+  return <Panel title="Plan"><p className="muted">{complete}/{tasks.length} complete today</p><p className="counter"><strong aria-label="Total tasks completed">{completedTotal}</strong> tasks completed in total</p>
     <ul className="items">{tasks.map((task, index) => <li key={task.id}>
       <input aria-label={`Complete ${task.title}`} type="checkbox" checked={Boolean(task.done)} onChange={() => void action(() => api.updateTask(task.id, { done: !Boolean(task.done) }))} />
       {editing === task.id ? <form className="inline-form" onSubmit={(event) => { event.preventDefault(); if (editTitle.trim()) { void action(() => api.updateTask(task.id, { title: editTitle.trim() })); setEditing(undefined); } }}><input aria-label="Task title" value={editTitle} onChange={(event) => setEditTitle(event.target.value)} autoFocus /><button>Save</button></form> : <span className={task.done ? 'done' : ''}>{task.title}</span>}

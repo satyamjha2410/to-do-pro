@@ -13,12 +13,14 @@ type Call = { url: string; method: string; body?: any };
 let calls: Call[];
 let lapseState: { total: number; day: number };
 let screenTime: Array<{ date: string; minutes: number }>;
+let completedTotal = 128;
 
 function mockApi() {
   calls = []; lapseState = { total: 7, day: 2 }; screenTime = [];
   vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
     calls.push({ url: input, method, body: init?.body ? JSON.parse(init.body as string) : undefined });
+    if (input.includes('/tasks/summary')) return response({ completed: completedTotal });
     if (input.includes('/screen-time')) {
       if (method === 'PUT') { screenTime = [{ date: '2025-01-02', minutes: JSON.parse(init!.body as string).minutes }]; return response(screenTime[0]); }
       return response(screenTime);
@@ -48,6 +50,13 @@ describe('Day view', () => {
       expect(await screen.findByRole('region', { name: panel })).toBeInTheDocument();
     }
     expect(screen.getByDisplayValue('2025-01-02')).toBeInTheDocument();
+  });
+
+  it('shows the all-time completed-task total in the Plan panel', async () => {
+    render(<BrowserRouter><App /></BrowserRouter>);
+    const plan = await screen.findByRole('region', { name: 'Plan' });
+    expect(plan).toHaveTextContent('128 tasks completed in total');
+    expect(plan).toHaveTextContent('0/0 complete today');
   });
 
   it('saves a study entry when only minutes are typed (subject defaults to General) and lists the refreshed entries', async () => {

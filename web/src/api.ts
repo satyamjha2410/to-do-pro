@@ -18,6 +18,7 @@ export type Stats = {
   screenTime: ScreenTime[];
   lapses: Array<{ date: string; count: number }>;
   lapseTotal: number;
+  tasksCompleted: { total: number; inRange: number };
 };
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -46,6 +47,7 @@ const json = (method: string, body?: unknown): RequestInit => ({ method, body: b
 
 export const api = {
   tasks: (date: string) => request<Task[]>(`/tasks?date=${date}`),
+  tasksCompleted: () => request<{ completed: number }>('/tasks/summary'),
   createTask: (date: string, title: string) => request<Task>('/tasks', json('POST', { date, title })),
   updateTask: (id: number, changes: Partial<Pick<Task, 'title' | 'done' | 'position'>>) => request<Task>(`/tasks/${id}`, json('PATCH', changes)),
   deleteTask: (id: number) => request<void>(`/tasks/${id}`, json('DELETE')),

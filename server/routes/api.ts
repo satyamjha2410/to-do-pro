@@ -72,6 +72,9 @@ export function createApi(db: AppDatabase): Router {
     const result = db.prepare('INSERT INTO tasks (date,title,done,position,carried_over,created_at) VALUES (?,?,0,?,0,?)').run(date, requiredString(title)!, position, new Date().toISOString());
     res.status(201).json(db.prepare('SELECT * FROM tasks WHERE id=?').get(result.lastInsertRowid));
   });
+  // All-time number of ticked tasks across every day (untick or delete a task and it drops out).
+  const completedTotal = () => (db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE done=1').get() as { n: number }).n;
+  router.get('/tasks/summary', (_req, res) => res.json({ completed: completedTotal() }));
   router.patch('/tasks/:id', (req, res) => {
     const taskId = id(req), input = body(req); if (!taskId) return bad(res, 'invalid id');
     const existing = db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId) as Json | undefined; if (!existing) return res.status(404).json({ error: 'Not found' });
@@ -157,7 +160,8 @@ export function createApi(db: AppDatabase): Router {
     const streak = (days: CompletionMap) => ({ ...calculateStreak(days, dates.to), days: filterDays(days, dates.from, dates.to) }); res.json({ weight: db.prepare('SELECT * FROM weight_entries WHERE date BETWEEN ? AND ? ORDER BY date').all(dates.from, dates.to), calories: db.prepare('SELECT date,SUM(kcal) AS kcal FROM meals WHERE date BETWEEN ? AND ? GROUP BY date ORDER BY date').all(dates.from, dates.to), study: db.prepare("SELECT date(date, '-' || ((CAST(strftime('%w',date) AS INTEGER)+6)%7) || ' days') AS week,SUM(minutes) AS minutes FROM study_logs WHERE date BETWEEN ? AND ? GROUP BY week ORDER BY week").all(dates.from, dates.to), streaks: { tasks: streak(taskCompletion(taskRows)), medicines: streak(medicineCompletion(medicineRows)) },
       screenTime: db.prepare('SELECT date,minutes FROM screen_time WHERE date BETWEEN ? AND ? ORDER BY date').all(dates.from, dates.to),
       lapses: db.prepare('SELECT date,COUNT(*) AS count FROM lapses WHERE date BETWEEN ? AND ? GROUP BY date ORDER BY date').all(dates.from, dates.to),
-      lapseTotal: (db.prepare('SELECT COUNT(*) AS n FROM lapses').get() as { n: number }).n }); });
+      lapseTotal: (db.prepare('SELECT COUNT(*) AS n FROM lapses').get() as { n: number }).n,
+      tasksCompleted: { total: completedTotal(), inRange: (db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE done=1 AND date BETWEEN ? AND ?').get(dates.from, dates.to) as { n: number }).n } }); });
 
   router.get('/backup/export', (_req, res) => { const output: Json = { version: 1 }; for (const table of tables) output[table] = db.prepare(`SELECT * FROM ${table}`).all(); res.json(output); });
   router.post('/backup/import', (req, res) => {

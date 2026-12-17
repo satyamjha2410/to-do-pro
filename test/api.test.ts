@@ -21,6 +21,22 @@ describe('API', () => {
     await api.delete(`/api/tasks/${task.id}`).expect(204);
   });
 
+  it('counts all completed tasks across days, dropping ticked tasks that are unticked or deleted', async () => {
+    await api.get('/api/tasks/summary').expect(200).expect({ completed: 0 });
+    const a = (await api.post('/api/tasks').send({ date: '2026-12-17', title: 'A' }).expect(201)).body;
+    const b = (await api.post('/api/tasks').send({ date: '2026-12-18', title: 'B' }).expect(201)).body;
+    await api.post('/api/tasks').send({ date: '2026-12-18', title: 'C' }).expect(201);
+    await api.patch(`/api/tasks/${a.id}`).send({ done: true }).expect(200);
+    await api.patch(`/api/tasks/${b.id}`).send({ done: true }).expect(200);
+    await api.get('/api/tasks/summary').expect(200).expect({ completed: 2 });
+    const { body } = await api.get('/api/stats?from=2026-12-18&to=2026-12-18').expect(200);
+    expect(body.tasksCompleted).toEqual({ total: 2, inRange: 1 });
+    await api.patch(`/api/tasks/${a.id}`).send({ done: false }).expect(200);
+    await api.get('/api/tasks/summary').expect(200).expect({ completed: 1 });
+    await api.delete(`/api/tasks/${b.id}`).expect(204);
+    await api.get('/api/tasks/summary').expect(200).expect({ completed: 0 });
+  });
+
   it('carries unfinished tasks once from the latest earlier day', async () => {
     await api.post('/api/tasks').send({ date: '2026-01-01', title: 'Carry me' }).expect(201);
     await api.post('/api/tasks/carry-over').send({ date: '2026-01-03' }).expect(200).expect({ copied: 1, sourceDate: '2026-01-01' });
